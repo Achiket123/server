@@ -1,0 +1,75 @@
+<textarea id="editor" rows="20" cols="80" disabled></textarea>
+<script>
+const ws = new WebSocket(`ws://${location.host}/ws`);
+const editor = document.getElementById("editor");
+
+let text = "";
+let rev = 0;
+let inflight = null;   // op sent to server, waiting for ack
+let buffer = [];       // local ops not yet sent
+
+ws.onmessage = (e) => {
+  const msg = JSON.parse(e.data);
+  if (msg.type === "init") {
+    text = msg.text; rev = msg.rev;
+    editor.value = text; editor.disabled = false;
+  } else if (msg.type === "ack") {
+    rev = msg.rev;
+    inflight = null;
+    flush();                       // send the next buffered op, if any
+  } else if (msg.type === "ops") {
+    onRemoteOps(msg.ops, msg.rev);
+  }
+};
+
+// Turn the difference between old and new text into one or two ops.
+function diffToOps(oldText, newText) {
+  let start = 0;
+  while (start < oldText.length && start < newText.length &&
+         oldText[start] === newText[start]) start++;
+  let endOld = oldText.length, endNew = newText.length;
+  while (endOld > start && endNew > start &&
+         oldText[endOld - 1] === newText[endNew - 1]) { endOld--; endNew--; }
+
+  const ops = [];
+  if (endOld > start) ops.push({ type: "delete", pos: start, len: endOld - start });
+  if (endNew > start) ops.push({ type: "insert", pos: start, text: newText.slice(start, endNew) });
+  return ops;
+}
+
+editor.addEventListener("input", () => {
+  const ops = diffToOps(text, editor.value);
+  for (const op of ops) {
+    text = applyOp(text, op);
+    buffer.push(op);
+  }
+  flush();
+});
+
+function flush() {
+  if (inflight || buffer.length === 0) return;
+  inflight = buffer.shift();
+  ws.send(JSON.stringify({ rev, op: inflight }));
+}
+
+function onRemoteOps(serverOps, newRev) {
+  // The server ops are relative to our current state. Our inflight op and
+  // buffered ops are not in server history yet, so transform both sides.
+  let incoming = serverOps;
+
+  if (inflight) {
+    const [newInflight, newIncoming] = xformSeq(inflight, incoming);
+    inflight = newInflight;   // may be an array; see note below
+    incoming = newIncoming;
+  }
+  for (let i = 0; i < buffer.length; i++) {
+    const [newBuf, newIncoming] = xformSeq(buffer[i], incoming);
+    buffer[i] = newBuf;
+    incoming = newIncoming;
+  }
+
+  for (const op of incoming) text = applyOp(text, op);
+  editor.value = text;
+  rev = newRev;
+}
+</script>
