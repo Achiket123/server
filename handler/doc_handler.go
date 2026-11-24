@@ -2,6 +2,7 @@ package handler
 
 import (
 	"log"
+	"net/http"
 	"ot/models"
 	"ot/ot"
 	"strconv"
@@ -13,16 +14,20 @@ import (
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
+	CheckOrigin:     func(r *http.Request) bool { return true },
 }
 
 func NewDocHandler(c *gin.Context) {
-	body := make(map[string]any)
-	if err := c.ShouldBind(&body); err != nil {
-		c.JSON(400, gin.H{"Error": err})
+	var body struct {
+		User_id int `json:"user_id"`
+	}
+	if err := c.ShouldBindBodyWithJSON(&body); err != nil {
+		log.Default().Println(err)
+		c.JSON(400, gin.H{"Error": err.Error()})
 		return
 	}
 	log.Println(body)
-	UserID := body["user_id"].(float64)
+	UserID := body.User_id
 	doc := models.CreateDocument(int(UserID))
 	(*ot.GlobalBook)[doc.ID] = doc
 
@@ -30,17 +35,23 @@ func NewDocHandler(c *gin.Context) {
 }
 
 func JoinDocHandler(c *gin.Context) {
+	log.Default().Println(c.Param("id"))
 	doc_id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
 		log.Default().Println(err)
 		c.JSON(400, err)
 		return
 	}
-	user_id, err := strconv.ParseInt(c.GetHeader("user_id"), 10, 64)
+	var user_id int64
+	if c.GetHeader("user_id") == "" {
+		user_id, err = strconv.ParseInt(c.Query("user_id"), 10, 64)
+	} else {
+		user_id, err = strconv.ParseInt(c.GetHeader("user_id"), 10, 64)
+	}
 
 	if err != nil {
 		log.Default().Println(err)
-		c.JSON(400, err)
+		c.JSON(400, gin.H{"Error": err.Error()})
 		return
 	}
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)

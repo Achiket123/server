@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"ot/handler"
 	"ot/ot"
 
@@ -10,8 +11,45 @@ import (
 func init() {
 	ot.GlobalBook = &ot.Book{}
 }
+
+func CORSMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+
+		allowedOrigins := map[string]bool{
+			"http://localhost:3000":  true,
+			"http://localhost:5173":  true,
+			"*":                      true,
+			"http://localhost:43931": true,
+		}
+
+		if allowedOrigins[origin] {
+			c.Header("Access-Control-Allow-Origin", "*")
+			c.Header("Vary", "Origin")
+			c.Header("Access-Control-Allow-Credentials", "true")
+		}
+
+		c.Header(
+			"Access-Control-Allow-Methods",
+			"GET, POST, PUT, PATCH, DELETE, OPTIONS",
+		)
+
+		c.Header(
+			"Access-Control-Allow-Headers",
+			"Origin, Content-Type, Accept, Authorization",
+		)
+
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+
+		c.Next()
+	}
+}
 func main() {
 	r := gin.Default()
+	r.Use(CORSMiddleware())
 	r.POST("/new-doc", handler.NewDocHandler)
 	r.GET("/join-doc/:id", handler.JoinDocHandler)
 
