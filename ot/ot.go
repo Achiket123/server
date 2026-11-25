@@ -16,13 +16,13 @@ var GlobalBook *Book
 
 // user cursor postion
 // user operations
-
+// logging
 func JoinDocument(conn *websocket.Conn, user_id int, doc_id int) {
 	doc := (*GlobalBook)[doc_id]
 	log.Default().Println(doc.ID)
 	for {
 		messageType, data, err := conn.ReadMessage()
-		log.Default().Println(messageType) 
+		log.Default().Println(messageType)
 		if err == io.EOF {
 			conn.Close()
 			return
