@@ -3,13 +3,14 @@ package main
 import (
 	"net/http"
 	"ot/handler"
+	"ot/models"
 	"ot/ot"
 
 	"github.com/gin-gonic/gin"
 )
 
 func init() {
-	ot.GlobalBook = &ot.Book{}
+	ot.GlobalBook = &ot.Book{Docs: make(map[int]*models.DocumentModel)}
 }
 
 func CORSMiddleware() gin.HandlerFunc {

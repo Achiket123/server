@@ -16,7 +16,7 @@ type Book struct {
 	Docs map[int]*models.DocumentModel
 }
 
-var GlobalBook *Book = &Book{Docs: make(map[int]*models.DocumentModel)}
+var GlobalBook *Book
 
 func (b *Book) Get(id int) (*models.DocumentModel, bool) {
 	b.mu.RLock()
@@ -38,10 +38,10 @@ type ServerMessage struct {
 	Type    string                  `json:"type"`
 	Version int                     `json:"version"`
 	UserID  int                     `json:"userId"`
-	Data    []models.OperationModel `json:"data,omitempty"`
-	Content string                  `json:"content,omitempty"`
-	Cursor  *int                    `json:"cursor,omitempty"`
-	Error   string                  `json:"error,omitempty"`
+	Data    []models.OperationModel `json:"data"`
+	Content string                  `json:"content"`
+	Cursor  *int                    `json:"cursor"`
+	Error   string                  `json:"error"`
 }
 
 type component struct {
@@ -50,26 +50,27 @@ type component struct {
 	kind byte // 'i' = insert, 'r' = retain, 'd' = delete
 }
 
-func normalize(cs []component) []component {
-	var out []component
-	for _, c := range cs {
-		if c.kind == 'i' && c.text == "" {
-			continue
-		}
-		if c.kind == 'i' && c.n == 0 {
-			continue
-		}
-		if len(out) > 0 && out[len(out)-1].kind == c.kind {
-			out[len(out)-1].text += c.text
-			out[len(out)-1].n += c.n
-			continue
-
-		}
-		out = append(out, c)
-
-	}
-	return out
-}
+// func normalize(cs []component) []component {
+// 	var out []component
+// 	for _, c := range cs {
+// 		if c.kind == 'i' && c.text == "" {
+// 			continue
+// 		}
+// 		if c.kind == 'i' && c.n == 0 {
+// 			out = append(out, c)
+// 			continue
+// 		}
+// 		if len(out) > 0 && out[len(out)-1].kind == c.kind {
+// 			out[len(out)-1].text += c.text
+// 			out[len(out)-1].n += c.n
+// 			continue
+//
+// 		}
+// 		out = append(out, c)
+//
+// 	}
+// 	return out
+// }
 
 func toComponents(op []models.OperationModel) ([]component, error) {
 	var out []component
@@ -87,7 +88,9 @@ func toComponents(op []models.OperationModel) ([]component, error) {
 		if set != 1 {
 			return nil, fmt.Errorf("Only One operation allowed")
 		}
+
 		switch {
+
 		case c.Insert != nil:
 			if *c.Insert != "" {
 				out = append(out, component{kind: 'i', text: *c.Insert})
@@ -108,7 +111,7 @@ func toComponents(op []models.OperationModel) ([]component, error) {
 			}
 		}
 	}
-	return normalize(out), nil
+	return out, nil
 }
 
 func fromComponents(cs []component) []models.OperationModel {
@@ -129,8 +132,11 @@ func fromComponents(cs []component) []models.OperationModel {
 }
 
 func applyOp(content string, op []models.OperationModel) (string, error) {
+	log.Default().Println("Length of content: ", len(content))
 	comps, err := toComponents(op)
+	log.Default().Println(len(op), op)
 	if err != nil {
+		log.Default().Println(err)
 		return "", err
 	}
 	runes := []rune(content)
@@ -138,22 +144,24 @@ func applyOp(content string, op []models.OperationModel) (string, error) {
 
 	pos := 0
 	for _, c := range comps {
+		log.Default().Println(string(c.kind))
 		switch c.kind {
 
 		case 'r':
 			if pos+c.n > len(runes) {
-				return "", fmt.Errorf("Error 1: out of bound")
+				return "", fmt.Errorf("Error 1: out of bound %d", c.n)
 			}
 			out = append(out, runes[pos:pos+c.n]...)
 			pos += c.n
 		case 'd':
 			if pos+c.n > len(runes) {
-				return "", fmt.Errorf("Error 2: out of bound")
+				return "", fmt.Errorf("Error 2: out of bound: %d", c.n)
 			}
 			pos += c.n
 		case 'i':
+			log.Default().Println([]rune(c.text))
 			out = append(out, []rune(c.text)...)
-
+			log.Default().Println(out)
 		}
 	}
 	out = append(out, runes[pos:]...)
@@ -202,7 +210,7 @@ func transformOp(incoming, against []models.OperationModel, incomingUserID, agai
 			i++
 			continue
 		}
-		n := min(in[i].n, ag[i].n)
+		n := min(in[i].n, ag[j].n)
 		switch {
 		case in[i].kind == 'r' && ag[j].kind == 'r':
 			out = append(out, component{kind: 'r', n: n})
@@ -213,17 +221,18 @@ func transformOp(incoming, against []models.OperationModel, incomingUserID, agai
 		}
 		in[i].n -= n
 		ag[j].n -= n
-		if ag[i].n == 0 {
+		if in[i].n == 0 {
 			i++
 		}
 		if ag[j].n == 0 {
 			j++
 		}
 	}
-	return fromComponents(normalize(out)), nil
+	return fromComponents(out), nil
 }
 
 func sendTo(c *models.Client, msg ServerMessage) error {
+	log.Default().Println("TO: ", msg.UserID, msg.Content)
 	c.Lock()
 	defer c.Unlock()
 	return c.Conn.WriteJSON(msg)
@@ -281,6 +290,7 @@ func JoinDocument(conn *websocket.Conn, user_id int, doc_id int) {
 			sendTo(client, ServerMessage{Type: "error", Error: "bad message: " + err.Error()})
 			continue
 		}
+		log.Default().Println(msg.Type)
 		switch msg.Type {
 		case "op":
 			handleOp(doc, client, user_id, msg)
@@ -295,17 +305,20 @@ func JoinDocument(conn *websocket.Conn, user_id int, doc_id int) {
 }
 
 func handleOp(doc *models.DocumentModel, sender *models.Client, userId int, msg ClientMessage) {
+
 	if len(msg.Data) == 0 {
 		sendTo(sender, ServerMessage{Type: "error", Error: "empty operation"})
 		return
 	}
 	doc.Lock()
+
 	if msg.BaseVersion < 0 || msg.BaseVersion > doc.DocumentVersion {
 		version := doc.DocumentVersion
 		doc.Unlock()
 		sendTo(sender, ServerMessage{Type: "error", Error: fmt.Sprintf("stale baseVersion %d, server is at %d", msg.BaseVersion, version)})
 		return
 	}
+
 	transformed := msg.Data
 	var err error
 	for _, h := range doc.History[msg.BaseVersion:] {
@@ -313,10 +326,12 @@ func handleOp(doc *models.DocumentModel, sender *models.Client, userId int, msg 
 		if err != nil {
 			doc.Unlock()
 			sendTo(sender, ServerMessage{Type: "error", Error: err.Error()})
+			log.Default().Println(err)
 			return
 		}
 	}
 	newContent, err := applyOp(doc.Content, transformed)
+	log.Default().Println("NEW CONTENT: ", newContent)
 	if err != nil {
 		doc.Unlock()
 		sendTo(sender, ServerMessage{Type: "error", Error: err.Error()})
@@ -331,9 +346,11 @@ func handleOp(doc *models.DocumentModel, sender *models.Client, userId int, msg 
 		peers[id] = c
 	}
 	doc.Unlock()
+
 	if err := sendTo(sender, ServerMessage{Type: "ack", Version: version, UserID: userId, Data: transformed}); err != nil {
 		log.Printf("doc %d ack to user %d failed: %v", doc.ID, userId, err)
 	}
+
 	broadcastOp(doc, peers, userId, version, transformed)
 }
 

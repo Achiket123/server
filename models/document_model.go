@@ -27,6 +27,7 @@ func CreateDocument(UserID int) *DocumentModel {
 		UserID:  UserID,
 		ID:      rand.IntN(10000000),
 		Content: "",
+		Clients: make(map[int]*Client),
 	}
 
 }
