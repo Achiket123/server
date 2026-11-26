@@ -6,11 +6,15 @@ type Pos struct {
 }
 
 type OperationModel struct {
-	Type  string `json:"type"`
-	Data  string `json:"data"`
-	Start Pos    `json:"Start"`
-	End   Pos    `json:"End"`
-	CursorModel 
+	Insert *string `json:"insert"`
+	Retain *int    `json:"retain"`
+	Delete *int    `json:"delete"`
+}
+
+type StoredOp struct {
+	UserID  int
+	Version int
+	Op      []OperationModel
 }
 
 // Type of position

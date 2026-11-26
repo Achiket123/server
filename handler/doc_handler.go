@@ -29,7 +29,8 @@ func NewDocHandler(c *gin.Context) {
 	log.Println(body)
 	UserID := body.User_id
 	doc := models.CreateDocument(int(UserID))
-	(*ot.GlobalBook)[doc.ID] = doc
+
+	(*ot.GlobalBook).Docs[doc.ID] = doc
 
 	c.JSON(200, gin.H{"id": doc.ID})
 }
@@ -60,6 +61,7 @@ func JoinDocHandler(c *gin.Context) {
 		c.JSON(400, gin.H{"Error": err})
 		return
 	}
+
 	ot.JoinDocument(conn, int(user_id), int(doc_id))
 
 }
