@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/gorilla/websocket"
+	"gorm.io/gorm"
 )
 
 type Client struct {
@@ -20,6 +21,13 @@ type DocumentModel struct {
 	History         []StoredOp
 	DocumentVersion int
 	Clients         map[int]*Client
+}
+
+type Document struct {
+	gorm.Model
+	CreatedByID int `json:"created_by_id" gorm:"created_by_id"`
+	CreatedBy   UserModel	`json:"user_model" gorm:"created_by;reference:UserModel"`
+	
 }
 
 func CreateDocument(UserID int) *DocumentModel {
