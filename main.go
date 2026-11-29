@@ -1,16 +1,21 @@
 package main
 
 import (
+	"log"
 	"net/http"
+	"ot/db"
 	"ot/handler"
 	"ot/models"
 	"ot/ot"
 
 	"github.com/gin-gonic/gin"
+	"github.com/joho/godotenv"
 )
 
 func init() {
+	godotenv.Load()
 	ot.GlobalBook = &ot.Book{Docs: make(map[int]*models.DocumentModel)}
+	db.DB = db.InitDB()
 }
 
 func CORSMiddleware() gin.HandlerFunc {
@@ -53,6 +58,7 @@ func main() {
 	r.Use(CORSMiddleware())
 	r.POST("/new-doc", handler.NewDocHandler)
 	r.GET("/join-doc/:id", handler.JoinDocHandler)
-
+	port := 8080
+	log.Default().Println("Server Running at port: ", port)
 	r.Run(":8080")
 }
