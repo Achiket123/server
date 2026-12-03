@@ -11,6 +11,7 @@ import (
 type Client struct {
 	sync.Mutex
 	Conn *websocket.Conn
+	Name string
 }
 
 type DocumentModel struct {

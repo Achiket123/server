@@ -3,6 +3,7 @@ package handler
 import (
 	"log"
 	"net/http"
+	"ot/auth"
 	"ot/models"
 	"ot/ot"
 	"strconv"
@@ -18,50 +19,50 @@ var upgrader = websocket.Upgrader{
 }
 
 func NewDocHandler(c *gin.Context) {
-	var body struct {
-		User_id int `json:"user_id"`
-	}
-	if err := c.ShouldBindBodyWithJSON(&body); err != nil {
-		log.Default().Println(err)
-		c.JSON(400, gin.H{"Error": err.Error()})
+	userIDVal, exists := c.Get(auth.ContextUserIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return
 	}
-	log.Println(body)
-	UserID := body.User_id
-	doc := models.CreateDocument(int(UserID))
+	userID, ok := userIDVal.(int)
+	if !ok || userID <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
 
-	(*ot.GlobalBook).Docs[doc.ID] = doc
+	doc := models.CreateDocument(userID)
+	ot.GlobalBook.Set(doc)
 
-	c.JSON(200, gin.H{"id": doc.ID})
+	c.JSON(http.StatusOK, gin.H{"id": doc.ID})
 }
 
 func JoinDocHandler(c *gin.Context) {
-	log.Default().Println(c.Param("id"))
-	doc_id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	docID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
 		log.Default().Println(err)
-		c.JSON(400, err)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid document id"})
 		return
-	}
-	var user_id int64
-	if c.GetHeader("user_id") == "" {
-		user_id, err = strconv.ParseInt(c.Query("user_id"), 10, 64)
-	} else {
-		user_id, err = strconv.ParseInt(c.GetHeader("user_id"), 10, 64)
 	}
 
-	if err != nil {
-		log.Default().Println(err)
-		c.JSON(400, gin.H{"Error": err.Error()})
+	userIDVal, exists := c.Get(auth.ContextUserIDKey)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return
 	}
+	userID, ok := userIDVal.(int)
+	if !ok || userID <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+
+	userName, _ := c.Get(auth.ContextUserNameKey)
+	nameStr, _ := userName.(string)
+
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		log.Default().Println(err)
-		c.JSON(400, gin.H{"Error": err})
 		return
 	}
 
-	ot.JoinDocument(conn, int(user_id), int(doc_id))
-
+	ot.JoinDocument(conn, userID, nameStr, int(docID))
 }

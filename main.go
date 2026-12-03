@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"ot/auth"
 	"ot/db"
 	"ot/handler"
 	"ot/models"
@@ -29,10 +30,9 @@ func CORSMiddleware() gin.HandlerFunc {
 			"http://localhost:43931": true,
 		}
 
-		if allowedOrigins[origin] {
+		if allowedOrigins[origin] || allowedOrigins["*"] {
 			c.Header("Access-Control-Allow-Origin", "*")
 			c.Header("Vary", "Origin")
-			c.Header("Access-Control-Allow-Credentials", "true")
 		}
 
 		c.Header(
@@ -53,11 +53,22 @@ func CORSMiddleware() gin.HandlerFunc {
 		c.Next()
 	}
 }
+
 func main() {
 	r := gin.Default()
 	r.Use(CORSMiddleware())
-	r.POST("/new-doc", handler.NewDocHandler)
-	r.GET("/join-doc/:id", handler.JoinDocHandler)
+
+	authGroup := r.Group("/auth")
+	{
+		authGroup.POST("/register", auth.RegisterHandler)
+		authGroup.POST("/login", auth.LoginHandler)
+		authGroup.POST("/refresh", auth.RefreshHandler)
+		authGroup.POST("/logout", auth.LogoutHandler)
+	}
+
+	r.POST("/new-doc", auth.AuthMiddleware(), handler.NewDocHandler)
+	r.GET("/join-doc/:id", auth.WSAuthMiddleware(), handler.JoinDocHandler)
+
 	port := 8080
 	log.Default().Println("Server Running at port: ", port)
 	r.Run(":8080")

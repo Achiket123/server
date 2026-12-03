@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"ot/models"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -20,6 +21,9 @@ func InitDB() *gorm.DB {
 	log.Default().Println("Connecting to Database")
 	db, err := gorm.Open(postgres.Open(dsn))
 	if err != nil {
+		panic(err)
+	}
+	if err := db.AutoMigrate(&models.UserModel{}, &models.RefreshToken{}); err != nil {
 		panic(err)
 	}
 	return db

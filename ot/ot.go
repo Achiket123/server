@@ -25,6 +25,12 @@ func (b *Book) Get(id int) (*models.DocumentModel, bool) {
 	return d, ok
 }
 
+func (b *Book) Set(doc *models.DocumentModel) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.Docs[doc.ID] = doc
+}
+
 type ClientMessage struct {
 	// "op" or "cursor"
 	Type        string                  `json:"type"`
@@ -38,9 +44,11 @@ type ServerMessage struct {
 	Type    string                  `json:"type"`
 	Version int                     `json:"version"`
 	UserID  int                     `json:"userId"`
+	Name    string                  `json:"name,omitempty"`
 	Data    []models.OperationModel `json:"data"`
 	Content string                  `json:"content"`
 	Cursor  *int                    `json:"cursor"`
+	Active  *bool                   `json:"active,omitempty"`
 	Error   string                  `json:"error"`
 }
 
@@ -241,7 +249,7 @@ func sendTo(c *models.Client, msg ServerMessage) error {
 // user cursor postion
 // user operations
 // logging
-func JoinDocument(conn *websocket.Conn, user_id int, doc_id int) {
+func JoinDocument(conn *websocket.Conn, user_id int, user_name string, doc_id int) {
 	doc, ok := GlobalBook.Get(doc_id)
 	if !ok {
 		conn.WriteJSON(ServerMessage{Type: "error", Error: "document not found"})
@@ -249,16 +257,23 @@ func JoinDocument(conn *websocket.Conn, user_id int, doc_id int) {
 		return
 	}
 
-	client := &models.Client{Conn: conn}
+	client := &models.Client{Conn: conn, Name: user_name}
 	doc.Lock()
 	doc.Clients[user_id] = client
 	content, version := doc.Content, doc.DocumentVersion
 	doc.Unlock()
 
 	defer func() {
+		removed := false
 		doc.Lock()
-		delete(doc.Clients, user_id)
+		if current, ok := doc.Clients[user_id]; ok && current == client {
+			delete(doc.Clients, user_id)
+			removed = true
+		}
 		doc.Unlock()
+		if removed {
+			broadcastCursorLeave(doc, user_id, user_name)
+		}
 		conn.Close()
 	}()
 
@@ -296,7 +311,7 @@ func JoinDocument(conn *websocket.Conn, user_id int, doc_id int) {
 			handleOp(doc, client, user_id, msg)
 		case "cursor":
 			if msg.Cursor != nil {
-				broadcastCursor(doc, user_id, *msg.Cursor)
+				broadcastCursor(doc, user_id, user_name, *msg.Cursor)
 			}
 		default:
 			sendTo(client, ServerMessage{Type: "error", Error: "unknown message type: " + msg.Type})
@@ -377,8 +392,17 @@ func broadcastOp(doc *models.DocumentModel, peers map[int]*models.Client, from, 
 	}
 }
 
-func broadcastCursor(doc *models.DocumentModel, from, pos int) {
+func broadcastCursor(doc *models.DocumentModel, from int, userName string, pos int) {
+	broadcastCursorState(doc, from, userName, &pos, true)
+}
+
+func broadcastCursorLeave(doc *models.DocumentModel, from int, userName string) {
+	broadcastCursorState(doc, from, userName, nil, false)
+}
+
+func broadcastCursorState(doc *models.DocumentModel, from int, userName string, pos *int, active bool) {
 	doc.RLock()
+	version := doc.DocumentVersion
 	peers := make(map[int]*models.Client, len(doc.Clients))
 	for id, c := range doc.Clients {
 		peers[id] = c
@@ -388,6 +412,13 @@ func broadcastCursor(doc *models.DocumentModel, from, pos int) {
 		if id == from {
 			continue
 		}
-		sendTo(c, ServerMessage{Type: "cursor", Version: doc.DocumentVersion, UserID: from, Cursor: &pos})
+		sendTo(c, ServerMessage{
+			Type:    "cursor",
+			Version: version,
+			UserID:  from,
+			Name:    userName,
+			Cursor:  pos,
+			Active:  &active,
+		})
 	}
 }
