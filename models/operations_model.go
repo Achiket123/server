@@ -1,5 +1,7 @@
 package models
 
+import "time"
+
 type Pos struct {
 	Line  int `json:"line"`
 	Index int `json:"index"`
@@ -15,6 +17,17 @@ type StoredOp struct {
 	UserID  int
 	Version int
 	Op      []OperationModel
+}
+
+// DocumentOperation persists one accepted and transformed OT operation per version.
+type DocumentOperation struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	DocumentID uint      `gorm:"not null;uniqueIndex:idx_doc_version" json:"document_id"`
+	Document   Document  `gorm:"foreignKey:DocumentID;constraint:OnDelete:CASCADE" json:"-"`
+	Version    int       `gorm:"not null;uniqueIndex:idx_doc_version" json:"version"`
+	UserID     uint      `gorm:"not null;index" json:"user_id"`
+	OpJSON     string    `gorm:"type:text;not null" json:"op_json"`
+	CreatedAt  time.Time `gorm:"not null" json:"created_at"`
 }
 
 // Type of position

@@ -67,6 +67,7 @@ func main() {
 	}
 
 	r.POST("/new-doc", auth.AuthMiddleware(), handler.NewDocHandler)
+	r.GET("/docs", auth.AuthMiddleware(), handler.ListDocsHandler)
 	r.GET("/join-doc/:id", auth.WSAuthMiddleware(), handler.JoinDocHandler)
 
 	port := 8080

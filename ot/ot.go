@@ -2,13 +2,16 @@ package ot
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"ot/db"
 	"ot/models"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"gorm.io/gorm"
 )
 
 type Book struct {
@@ -29,6 +32,71 @@ func (b *Book) Set(doc *models.DocumentModel) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.Docs[doc.ID] = doc
+}
+
+func (b *Book) ListByUser(userID int) []*models.DocumentModel {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	var docs []*models.DocumentModel
+	for _, doc := range b.Docs {
+		if doc.UserID == userID {
+			docs = append(docs, doc)
+		}
+	}
+	return docs
+}
+
+func (b *Book) GetOrLoad(id int) (*models.DocumentModel, bool, error) {
+	if doc, ok := b.Get(id); ok {
+		return doc, true, nil
+	}
+	if db.DB == nil {
+		return nil, false, nil
+	}
+
+	var dbDoc models.Document
+	if err := db.DB.First(&dbDoc, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+
+	var opRows []models.DocumentOperation
+	if err := db.DB.Where("document_id = ?", id).Order("version ASC").Find(&opRows).Error; err != nil {
+		return nil, false, err
+	}
+
+	history := make([]models.StoredOp, 0, len(opRows))
+	for _, row := range opRows {
+		var ops []models.OperationModel
+		if err := json.Unmarshal([]byte(row.OpJSON), &ops); err != nil {
+			return nil, false, fmt.Errorf("corrupt op json for doc %d v%d: %w", id, row.Version, err)
+		}
+		history = append(history, models.StoredOp{
+			UserID:  int(row.UserID),
+			Version: row.Version,
+			Op:      ops,
+		})
+	}
+
+	rehydrated := models.NewDocumentModel(
+		int(dbDoc.ID),
+		int(dbDoc.CreatedByID),
+		dbDoc.Title,
+		dbDoc.Content,
+		dbDoc.Version,
+		history,
+		dbDoc.UpdatedAt,
+	)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if existing, ok := b.Docs[id]; ok {
+		return existing, true, nil
+	}
+	b.Docs[id] = rehydrated
+	return rehydrated, true, nil
 }
 
 type ClientMessage struct {
@@ -58,27 +126,24 @@ type component struct {
 	kind byte // 'i' = insert, 'r' = retain, 'd' = delete
 }
 
-// func normalize(cs []component) []component {
-// 	var out []component
-// 	for _, c := range cs {
-// 		if c.kind == 'i' && c.text == "" {
-// 			continue
-// 		}
-// 		if c.kind == 'i' && c.n == 0 {
-// 			out = append(out, c)
-// 			continue
-// 		}
-// 		if len(out) > 0 && out[len(out)-1].kind == c.kind {
-// 			out[len(out)-1].text += c.text
-// 			out[len(out)-1].n += c.n
-// 			continue
-//
-// 		}
-// 		out = append(out, c)
-//
-// 	}
-// 	return out
-// }
+func normalize(cs []component) []component {
+	out := make([]component, 0, len(cs))
+	for _, c := range cs {
+		if c.kind == 'i' && c.text == "" {
+			continue
+		}
+		if (c.kind == 'r' || c.kind == 'd') && c.n <= 0 {
+			continue
+		}
+		if len(out) > 0 && out[len(out)-1].kind == c.kind {
+			out[len(out)-1].text += c.text
+			out[len(out)-1].n += c.n
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
 
 func toComponents(op []models.OperationModel) ([]component, error) {
 	var out []component
@@ -119,19 +184,23 @@ func toComponents(op []models.OperationModel) ([]component, error) {
 			}
 		}
 	}
-	return out, nil
+	return normalize(out), nil
 }
 
 func fromComponents(cs []component) []models.OperationModel {
-	var out []models.OperationModel
+	cs = normalize(cs)
+	out := make([]models.OperationModel, 0, len(cs))
 	for _, c := range cs {
 		switch c.kind {
 		case 'i':
-			out = append(out, models.OperationModel{Insert: &c.text})
+			text := c.text
+			out = append(out, models.OperationModel{Insert: &text})
 		case 'r':
-			out = append(out, models.OperationModel{Retain: &c.n})
+			n := c.n
+			out = append(out, models.OperationModel{Retain: &n})
 		case 'd':
-			out = append(out, models.OperationModel{Delete: &c.n})
+			n := c.n
+			out = append(out, models.OperationModel{Delete: &n})
 		}
 
 	}
@@ -189,9 +258,9 @@ func transformOp(incoming, against []models.OperationModel, incomingUserID, agai
 	i, j := 0, 0
 	for i < len(in) || j < len(ag) {
 		if i < len(in) && in[i].kind == 'i' && j < len(ag) && ag[j].kind == 'i' {
-			// Yeah i mean i should probably use timestamp here
-			// will figure it out shortly
-			if incomingUserID < againstUserID {
+			// Tie-break concurrent inserts at the same position by site priority (userID),
+			// falling back to lexicographical order if the same user submits concurrently.
+			if incomingUserID < againstUserID || (incomingUserID == againstUserID && in[i].text < ag[j].text) {
 				out = append(out, in[i])
 				i++
 			} else {
@@ -250,7 +319,13 @@ func sendTo(c *models.Client, msg ServerMessage) error {
 // user operations
 // logging
 func JoinDocument(conn *websocket.Conn, user_id int, user_name string, doc_id int) {
-	doc, ok := GlobalBook.Get(doc_id)
+	doc, ok, err := GlobalBook.GetOrLoad(doc_id)
+	if err != nil {
+		log.Printf("doc %d load error: %v", doc_id, err)
+		conn.WriteJSON(ServerMessage{Type: "error", Error: "failed to load document"})
+		conn.Close()
+		return
+	}
 	if !ok {
 		conn.WriteJSON(ServerMessage{Type: "error", Error: "document not found"})
 		conn.Close()
@@ -319,10 +394,49 @@ func JoinDocument(conn *websocket.Conn, user_id int, user_name string, doc_id in
 	}
 }
 
+func persistAcceptedOp(docID, userID, prevVersion, nextVersion int, newContent string, transformed []models.OperationModel, now time.Time) error {
+	if db.DB == nil {
+		return nil
+	}
+	opJSON, err := json.Marshal(transformed)
+	if err != nil {
+		return err
+	}
+	return db.DB.Transaction(func(tx *gorm.DB) error {
+		opRow := models.DocumentOperation{
+			DocumentID: uint(docID),
+			Version:    nextVersion,
+			UserID:     uint(userID),
+			OpJSON:     string(opJSON),
+			CreatedAt:  now,
+		}
+		if err := tx.Create(&opRow).Error; err != nil {
+			return err
+		}
+		res := tx.Model(&models.Document{}).
+			Where("id = ? AND version = ?", docID, prevVersion).
+			Updates(map[string]any{
+				"content":    newContent,
+				"version":    nextVersion,
+				"updated_at": now,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return fmt.Errorf("expected 1 document row updated for doc %d v%d, got %d", docID, prevVersion, res.RowsAffected)
+		}
+		return nil
+	})
+}
+
 func handleOp(doc *models.DocumentModel, sender *models.Client, userId int, msg ClientMessage) {
 
 	if len(msg.Data) == 0 {
-		sendTo(sender, ServerMessage{Type: "error", Error: "empty operation"})
+		doc.RLock()
+		version := doc.DocumentVersion
+		doc.RUnlock()
+		sendTo(sender, ServerMessage{Type: "error", Version: version, Error: "empty operation"})
 		return
 	}
 	doc.Lock()
@@ -330,7 +444,21 @@ func handleOp(doc *models.DocumentModel, sender *models.Client, userId int, msg 
 	if msg.BaseVersion < 0 || msg.BaseVersion > doc.DocumentVersion {
 		version := doc.DocumentVersion
 		doc.Unlock()
-		sendTo(sender, ServerMessage{Type: "error", Error: fmt.Sprintf("stale baseVersion %d, server is at %d", msg.BaseVersion, version)})
+		sendTo(sender, ServerMessage{
+			Type:    "error",
+			Version: version,
+			Error:   fmt.Sprintf("stale baseVersion %d, server is at %d", msg.BaseVersion, version),
+		})
+		return
+	}
+	if msg.BaseVersion < doc.DocumentVersion && len(doc.History) < doc.DocumentVersion {
+		version := doc.DocumentVersion
+		doc.Unlock()
+		sendTo(sender, ServerMessage{
+			Type:    "error",
+			Version: version,
+			Error:   fmt.Sprintf("incomplete history at version %d", version),
+		})
 		return
 	}
 
@@ -339,8 +467,9 @@ func handleOp(doc *models.DocumentModel, sender *models.Client, userId int, msg 
 	for _, h := range doc.History[msg.BaseVersion:] {
 		transformed, err = transformOp(transformed, h.Op, userId, h.UserID)
 		if err != nil {
+			version := doc.DocumentVersion
 			doc.Unlock()
-			sendTo(sender, ServerMessage{Type: "error", Error: err.Error()})
+			sendTo(sender, ServerMessage{Type: "error", Version: version, Error: err.Error()})
 			log.Default().Println(err)
 			return
 		}
@@ -348,13 +477,24 @@ func handleOp(doc *models.DocumentModel, sender *models.Client, userId int, msg 
 	newContent, err := applyOp(doc.Content, transformed)
 	log.Default().Println("NEW CONTENT: ", newContent)
 	if err != nil {
+		version := doc.DocumentVersion
 		doc.Unlock()
-		sendTo(sender, ServerMessage{Type: "error", Error: err.Error()})
+		sendTo(sender, ServerMessage{Type: "error", Version: version, Error: err.Error()})
+		return
+	}
+	nextVersion := doc.DocumentVersion + 1
+	now := time.Now()
+	if err := persistAcceptedOp(doc.ID, userId, doc.DocumentVersion, nextVersion, newContent, transformed, now); err != nil {
+		version := doc.DocumentVersion
+		doc.Unlock()
+		sendTo(sender, ServerMessage{Type: "error", Version: version, Error: "failed to persist operation"})
+		log.Printf("doc %d persist op v%d failed: %v", doc.ID, nextVersion, err)
 		return
 	}
 	doc.Content = newContent
-	doc.DocumentVersion++
-	doc.History = append(doc.History, models.StoredOp{UserID: userId, Version: doc.DocumentVersion, Op: transformed})
+	doc.DocumentVersion = nextVersion
+	doc.UpdatedAt = now
+	doc.History = append(doc.History, models.StoredOp{UserID: userId, Version: nextVersion, Op: transformed})
 	version := doc.DocumentVersion
 	peers := make(map[int]*models.Client, len(doc.Clients))
 	for id, c := range doc.Clients {

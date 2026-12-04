@@ -23,7 +23,12 @@ func InitDB() *gorm.DB {
 	if err != nil {
 		panic(err)
 	}
-	if err := db.AutoMigrate(&models.UserModel{}, &models.RefreshToken{}); err != nil {
+	if err := db.AutoMigrate(
+		&models.UserModel{},
+		&models.RefreshToken{},
+		&models.Document{},
+		&models.DocumentOperation{},
+	); err != nil {
 		panic(err)
 	}
 	return db
