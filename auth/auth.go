@@ -165,7 +165,7 @@ func RegisterHandler(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": "email is already registered"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create user"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create user", "message": err.Error()})
 		return
 	}
 
